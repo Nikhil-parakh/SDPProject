@@ -6,7 +6,7 @@ import uuid
 import pandas as pd
 
 from extensions import db
-from models import UploadedFile, ColumnMapping
+from models import UploadedFile, ColumnMapping, Company   # ✅ Added Company
 from utils.validators import allowed_file
 from utils.decorators import role_required
 
@@ -64,6 +64,13 @@ def upload_file():
     if not company_id:
         return jsonify({"error": "Employee not linked to company"}), 400
 
+    # 🔥 NEW: Check if company is active
+    company = Company.query.get(company_id)
+    if not company or not company.is_active:
+        return jsonify({
+            "error": "Company is suspended. Uploads are blocked."
+        }), 403
+
     # ---------------------------
     # Save file
     # ---------------------------
@@ -114,12 +121,10 @@ def upload_file():
     if saved_mapping_obj:
         saved_mapping = saved_mapping_obj.mapping_json
 
-        # Check if all required actual columns exist in this file
         if all(
             actual_col in detected_columns
             for actual_col in saved_mapping.values()
         ):
-            # 🔥 Auto apply mapping
             result, status = clean_and_store_sales_data(
                 file_path=file_path,
                 company_id=company_id,
@@ -132,10 +137,6 @@ def upload_file():
                     "message": "File auto-processed using saved mapping",
                     "cleaning_report": result
                 }), 201
-
-    # ======================================================
-    # If no mapping OR structure mismatch → ask user
-    # ======================================================
 
     system_optional_mapping = auto_map_optional_columns(
         detected_columns=detected_columns,
@@ -180,9 +181,16 @@ def map_columns_and_process():
     if uploaded_file.file_type != "csv":
         return jsonify({"error": "Column mapping only allowed for CSV"}), 400
 
-    # ---------------------------
-    # Validate required mapping
-    # ---------------------------
+    claims = get_jwt()
+    company_id = claims.get("company_id")
+
+    # 🔥 NEW: Check if company is active
+    company = Company.query.get(company_id)
+    if not company or not company.is_active:
+        return jsonify({
+            "error": "Company is suspended. Operation not allowed."
+        }), 403
+
     missing_required = [
         col for col in REQUIRED_LOGICAL_COLUMNS
         if col not in required_mapping or not required_mapping[col]
@@ -194,21 +202,12 @@ def map_columns_and_process():
             "missing_required_columns": missing_required
         }), 400
 
-    # ---------------------------
-    # Merge final mapping
-    # ---------------------------
     final_column_mapping = {
         **system_optional_mapping,
         **optional_mapping,
         **required_mapping
     }
 
-    claims = get_jwt()
-    company_id = claims.get("company_id")
-
-    # ---------------------------
-    # Clean & Store Data
-    # ---------------------------
     result, status = clean_and_store_sales_data(
         file_path=uploaded_file.file_path,
         company_id=company_id,
@@ -221,10 +220,6 @@ def map_columns_and_process():
             "message": "CSV uploaded but cleaning failed",
             "error": result
         }), status
-
-    # ======================================================
-    # 🔥 SAVE OR UPDATE COLUMN MAPPING TEMPLATE
-    # ======================================================
 
     existing_mapping = ColumnMapping.query.filter_by(
         company_id=company_id

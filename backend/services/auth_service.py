@@ -2,7 +2,7 @@ from models import User, Role, Company
 from extensions import db
 from flask_jwt_extended import create_access_token
 from werkzeug.security import check_password_hash
-
+from services.audit_service import log_event
 
 def register_user(data):
     if not data:
@@ -57,30 +57,50 @@ def register_user(data):
 
 def login_user(data):
     if not data:
+        log_event("LOGIN_FAILED", "Login attempt with empty request body")
         return {"error": "Invalid request body"}, 400
 
     email = data.get("email")
     password = data.get("password")
 
     if not email or not password:
+        log_event("LOGIN_FAILED", f"Login attempt with missing credentials (email: {email})")
         return {"error": "Email and password required"}, 400
 
     user = User.query.filter_by(email=email).first()
 
     if not user or not user.check_password(password):
+        log_event("LOGIN_FAILED", f"Invalid credentials for email: {email}")
         return {"error": "Invalid credentials"}, 401
 
-    # 🔐 Company Manager rules
-    if user.role.name == "Company Manager":
-        if not user.is_verified:
-            return {"error": "Email not verified. Please verify OTP."}, 403
-        if not user.company or not user.company.is_active:
-            return {"error": "Company not activated yet."}, 403
+    # --------------------------------------------------
+    # 🔐 Company-level account restrictions
+    # --------------------------------------------------
 
-    # 🔐 Employee rules
-    if user.role.name == "Employee":
-        if not user.company or not user.company.is_active:
-            return {"error": "Company not active"}, 403
+    if user.company_id is not None:
+
+        if not user.company:
+            log_event("LOGIN_BLOCKED", f"User {email} attempted login but company not found")
+            return {"error": "Company not found"}, 403
+
+        if not user.company.is_active:
+            log_event(
+                "LOGIN_BLOCKED",
+                f"Login blocked for {email} (Company suspended: {user.company.name})"
+            )
+            return {"error": "Company is suspended. Contact admin."}, 403
+
+        if user.role.name == "Company Manager":
+            if not user.is_verified:
+                log_event(
+                    "LOGIN_BLOCKED",
+                    f"Unverified manager login attempt: {email}"
+                )
+                return {"error": "Email not verified. Please verify OTP."}, 403
+
+    # --------------------------------------------------
+    # 🔐 Successful Login
+    # --------------------------------------------------
 
     access_token = create_access_token(
         identity=user.email,
@@ -89,6 +109,11 @@ def login_user(data):
             "role": user.role.name,
             "company_id": user.company_id
         }
+    )
+
+    log_event(
+        "LOGIN_SUCCESS",
+        f"User {email} logged in successfully (Role: {user.role.name})"
     )
 
     return {
