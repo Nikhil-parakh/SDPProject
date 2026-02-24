@@ -5,8 +5,12 @@ import os
 import uuid
 import pandas as pd
 
+from sqlalchemy import func
+from datetime import datetime
+
 from extensions import db
 from models import UploadedFile, ColumnMapping, Company   # ✅ Added Company
+from models import UploadedFile, ColumnMapping, Company, SalesData
 from utils.validators import allowed_file
 from utils.decorators import role_required
 
@@ -240,3 +244,367 @@ def map_columns_and_process():
         "message": "CSV cleaned, stored & mapping saved successfully",
         "cleaning_report": result
     }), 201
+
+# ==========================================================
+# 📊 AVAILABLE CHARTS (STRICT VALIDATION)
+# ==========================================================
+@employee_bp.route("/available-charts", methods=["GET"])
+@jwt_required()
+@role_required(["Employee"])
+def get_available_charts():
+    try:
+        claims = get_jwt()
+        employee_id = claims.get("user_id")
+
+        # Step 1: Get employee file IDs
+        employee_files = UploadedFile.query.filter_by(
+            uploaded_by=employee_id
+        ).all()
+
+        if not employee_files:
+            return jsonify({
+                "available_charts": [],
+                "message": "No uploaded files found."
+            }), 200
+
+        file_ids = [f.id for f in employee_files]
+
+        # Step 2: Base query for employee sales data
+        base_query = SalesData.query.filter(
+            SalesData.file_id.in_(file_ids)
+        )
+
+        total_rows = base_query.count()
+
+        if total_rows == 0:
+            return jsonify({
+                "available_charts": [],
+                "message": "No cleaned data available."
+            }), 200
+
+        available_charts = []
+
+        # --------------------------------------------------
+        # 1️⃣ Revenue Over Time (always possible)
+        # --------------------------------------------------
+        available_charts.append("revenue_over_time")
+
+        # --------------------------------------------------
+        # 2️⃣ Sales Volume Over Time (always possible)
+        # --------------------------------------------------
+        available_charts.append("sales_volume_over_time")
+
+        # --------------------------------------------------
+        # 3️⃣ Online vs Offline (validate sales_channel)
+        # --------------------------------------------------
+        valid_channel_count = base_query.filter(
+            SalesData.sales_channel.isnot(None),
+            SalesData.sales_channel != "Unknown"
+        ).count()
+
+        if valid_channel_count > 0:
+            available_charts.append("online_vs_offline")
+
+        # --------------------------------------------------
+        # 4️⃣ Top 10 Products (validate product_name)
+        # --------------------------------------------------
+        valid_product_count = base_query.filter(
+            SalesData.product_name.isnot(None),
+            SalesData.product_name != "Unknown"
+        ).count()
+
+        if valid_product_count > 0:
+            available_charts.append("top_10_products")
+
+        # --------------------------------------------------
+        # 5️⃣ Sales by State (validate state)
+        # --------------------------------------------------
+        valid_state_count = base_query.filter(
+            SalesData.state.isnot(None),
+            SalesData.state != "Unknown"
+        ).count()
+
+        if valid_state_count > 0:
+            available_charts.append("sales_by_state")
+
+        # --------------------------------------------------
+        # 6️⃣ Category Performance (validate category)
+        # --------------------------------------------------
+        valid_category_count = base_query.filter(
+            SalesData.category.isnot(None),
+            SalesData.category != "Unknown"
+        ).count()
+
+        if valid_category_count > 0:
+            available_charts.append("category_performance")
+
+        # --------------------------------------------------
+        # 7️⃣ Payment Mode Distribution (always possible)
+        # --------------------------------------------------
+        available_charts.append("payment_mode_distribution")
+
+        return jsonify({
+            "available_charts": available_charts
+        }), 200
+
+    except Exception as e:
+        return jsonify({
+            "error": "Failed to determine available charts",
+            "details": str(e)
+        }), 500
+    
+
+# ==========================================================
+# 📊 GENERATE CHART DATA
+# ==========================================================
+@employee_bp.route("/generate-charts", methods=["POST"])
+@jwt_required()
+@role_required(["Employee"])
+def generate_charts():
+    try:
+        data = request.get_json()
+
+        charts = data.get("charts", [])
+        filter_data = data.get("filter", {})
+
+        if not charts or len(charts) == 0:
+            return jsonify({"error": "At least one chart required"}), 400
+
+        if len(charts) > 3:
+            return jsonify({"error": "Maximum 3 charts allowed"}), 400
+
+        claims = get_jwt()
+        employee_id = claims.get("user_id")
+
+        # Get employee file IDs
+        employee_files = UploadedFile.query.filter_by(
+            uploaded_by=employee_id
+        ).all()
+
+        if not employee_files:
+            return jsonify({"error": "No uploaded files found"}), 400
+
+        file_ids = [f.id for f in employee_files]
+
+        base_query = SalesData.query.filter(
+            SalesData.file_id.in_(file_ids)
+        )
+
+        # -----------------------------
+        # Apply Filters
+        # -----------------------------
+        filter_type = filter_data.get("type")
+
+        if filter_type == "year":
+            year = filter_data.get("year")
+            base_query = base_query.filter(
+                func.extract("year", SalesData.order_date) == year
+            )
+
+        elif filter_type == "month":
+            year = filter_data.get("year")
+            month = filter_data.get("month")
+            base_query = base_query.filter(
+                func.extract("year", SalesData.order_date) == year,
+                func.extract("month", SalesData.order_date) == month
+            )
+
+        elif filter_type == "date_range":
+            start_date = datetime.strptime(filter_data.get("start_date"), "%Y-%m-%d")
+            end_date = datetime.strptime(filter_data.get("end_date"), "%Y-%m-%d")
+            base_query = base_query.filter(
+                SalesData.order_date.between(start_date, end_date)
+            )
+
+        response_data = {}
+
+        # =====================================================
+        # 1️⃣ Revenue Over Time
+        # =====================================================
+        if "revenue_over_time" in charts:
+            results = (
+                base_query.with_entities(
+                    func.date_format(SalesData.order_date, "%Y-%m").label("month"),
+                    func.sum(SalesData.total_amount)
+                )
+                .group_by("month")
+                .order_by("month")
+                .all()
+            )
+
+            labels = [r[0] for r in results]
+            values = [float(r[1]) for r in results]
+
+            response_data["revenue_over_time"] = {
+                "labels": labels,
+                "data": values
+            }
+
+        # =====================================================
+        # 2️⃣ Sales Volume Over Time
+        # =====================================================
+        if "sales_volume_over_time" in charts:
+            results = (
+                base_query.with_entities(
+                    func.date_format(SalesData.order_date, "%Y-%m").label("month"),
+                    func.sum(SalesData.quantity)
+                )
+                .group_by("month")
+                .order_by("month")
+                .all()
+            )
+
+            labels = [r[0] for r in results]
+            values = [int(r[1]) for r in results]
+
+            response_data["sales_volume_over_time"] = {
+                "labels": labels,
+                "data": values
+            }
+
+        # =====================================================
+        # 3️⃣ Online vs Offline (Timeline)
+        # =====================================================
+        if "online_vs_offline" in charts:
+            results = (
+                base_query.with_entities(
+                    func.date_format(SalesData.order_date, "%Y-%m").label("month"),
+                    SalesData.sales_channel,
+                    func.sum(SalesData.total_amount)
+                )
+                .filter(
+                    SalesData.sales_channel.isnot(None),
+                    SalesData.sales_channel != "Unknown"
+                )
+                .group_by("month", SalesData.sales_channel)
+                .order_by("month")
+                .all()
+            )
+
+            data_map = {}
+
+            for month, channel, value in results:
+                if month not in data_map:
+                    data_map[month] = {}
+                data_map[month][channel] = float(value)
+
+            labels = sorted(data_map.keys())
+
+            online_data = [data_map[m].get("Online", 0) for m in labels]
+            offline_data = [data_map[m].get("Offline", 0) for m in labels]
+
+            response_data["online_vs_offline"] = {
+                "labels": labels,
+                "datasets": [
+                    {"label": "Online", "data": online_data},
+                    {"label": "Offline", "data": offline_data}
+                ]
+            }
+
+        # =====================================================
+        # 4️⃣ Top 10 Products
+        # =====================================================
+        if "top_10_products" in charts:
+            results = (
+                base_query.with_entities(
+                    SalesData.product_name,
+                    func.sum(SalesData.total_amount)
+                )
+                .filter(
+                    SalesData.product_name.isnot(None),
+                    SalesData.product_name != "Unknown"
+                )
+                .group_by(SalesData.product_name)
+                .order_by(func.sum(SalesData.total_amount).desc())
+                .limit(10)
+                .all()
+            )
+
+            labels = [r[0] for r in results]
+            values = [float(r[1]) for r in results]
+
+            response_data["top_10_products"] = {
+                "labels": labels,
+                "data": values
+            }
+
+        # =====================================================
+        # 5️⃣ Sales by State
+        # =====================================================
+        if "sales_by_state" in charts:
+            results = (
+                base_query.with_entities(
+                    SalesData.state,
+                    func.sum(SalesData.total_amount)
+                )
+                .filter(
+                    SalesData.state.isnot(None),
+                    SalesData.state != "Unknown"
+                )
+                .group_by(SalesData.state)
+                .all()
+            )
+
+            labels = [r[0] for r in results]
+            values = [float(r[1]) for r in results]
+
+            response_data["sales_by_state"] = {
+                "labels": labels,
+                "data": values
+            }
+
+        # =====================================================
+        # 6️⃣ Category Performance
+        # =====================================================
+        if "category_performance" in charts:
+            results = (
+                base_query.with_entities(
+                    SalesData.category,
+                    func.sum(SalesData.total_amount)
+                )
+                .filter(
+                    SalesData.category.isnot(None),
+                    SalesData.category != "Unknown"
+                )
+                .group_by(SalesData.category)
+                .all()
+            )
+
+            labels = [r[0] for r in results]
+            values = [float(r[1]) for r in results]
+
+            response_data["category_performance"] = {
+                "labels": labels,
+                "data": values
+            }
+
+        # =====================================================
+        # 7️⃣ Payment Mode Distribution
+        # =====================================================
+        if "payment_mode_distribution" in charts:
+            results = (
+                base_query.with_entities(
+                    SalesData.payment_mode,
+                    func.count(SalesData.order_id)
+                )
+                .group_by(SalesData.payment_mode)
+                .all()
+            )
+
+            labels = [r[0] for r in results]
+            values = [int(r[1]) for r in results]
+
+            response_data["payment_mode_distribution"] = {
+                "labels": labels,
+                "data": values
+            }
+
+        return jsonify({
+            "charts": response_data
+        }), 200
+
+    except Exception as e:
+        return jsonify({
+            "error": "Chart generation failed",
+            "details": str(e)
+        }), 500

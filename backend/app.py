@@ -1,12 +1,13 @@
 from flask import Flask, jsonify
+from flask_cors import CORS
+
 from config import Config
 from extensions import db, jwt, migrate
 
-# 🔹 Import ONLY Blueprints (business logic stays same)
+# 🔹 Blueprints
 from routes.auth_routes import auth_bp
 from routes.admin_routes import admin_bp
 from routes.company_routes import company_bp
-# from routes.upload_routes import upload_bp
 from routes.employee_routes import employee_bp
 
 
@@ -15,23 +16,31 @@ def create_app():
     app.config.from_object(Config)
 
     # --------------------------------------------------
-    # Initialize core extensions
+    # Enable CORS (Frontend Integration)
+    # --------------------------------------------------
+    # Allow all origins (DEV MODE)
+    CORS(app, supports_credentials=True)
+
+    # If you want strict origin (recommended later):
+    # CORS(app, resources={r"/*": {"origins": "http://localhost:3000"}}, supports_credentials=True)
+
+    # --------------------------------------------------
+    # Initialize Extensions
     # --------------------------------------------------
     db.init_app(app)
     jwt.init_app(app)
     migrate.init_app(app, db)
 
     # --------------------------------------------------
-    # Register Blueprints (actual working APIs)
+    # Register Blueprints
     # --------------------------------------------------
     app.register_blueprint(auth_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(company_bp)
-    # app.register_blueprint(upload_bp)
     app.register_blueprint(employee_bp)
 
     # --------------------------------------------------
-    # JWT Error Handlers (unchanged)
+    # JWT Error Handlers
     # --------------------------------------------------
     @jwt.unauthorized_loader
     def unauthorized_callback(reason):
@@ -49,19 +58,25 @@ def create_app():
 
     @jwt.expired_token_loader
     def expired_token_callback(jwt_header, jwt_payload):
-        return jsonify({"jwt_error": "token_expired"}), 401
+        return jsonify({
+            "jwt_error": "token_expired"
+        }), 401
 
     @jwt.needs_fresh_token_loader
     def fresh_token_required(jwt_header, jwt_payload):
-        return jsonify({"jwt_error": "fresh_token_required"}), 401
+        return jsonify({
+            "jwt_error": "fresh_token_required"
+        }), 401
 
     return app
 
 
+# --------------------------------------------------
+# Run App (Development Only)
+# --------------------------------------------------
 if __name__ == "__main__":
     app = create_app()
 
-    # ⚠️ Dev-only (you can remove once migrations are stable)
     with app.app_context():
         db.create_all()
 

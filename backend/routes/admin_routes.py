@@ -8,6 +8,15 @@ from services.audit_service import log_event
 
 admin_bp = Blueprint('admin', __name__, url_prefix='/admin')
 
+# ==========================================================
+# 🧪 PUBLIC TEST ROUTE (No Authentication Required)
+# ==========================================================
+@admin_bp.route("/public-test", methods=["GET"])
+def public_test():
+    return jsonify({
+        "status": "Backend is running successfully 🚀",
+        "message": "No authentication required for this route."
+    }), 200
 
 # ==========================================================
 # 1️⃣ PLATFORM OVERVIEW DASHBOARD
